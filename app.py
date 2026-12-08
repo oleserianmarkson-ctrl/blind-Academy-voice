@@ -1,4 +1,3 @@
-
 import os
 import io
 import edge_tts
@@ -16,7 +15,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Gemini setup - key comes from Render Environment, NOT from code
 genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 model = genai.GenerativeModel("gemini-2.0-flash")
 
@@ -37,7 +35,7 @@ async def tts(text: str = Query(...), voice: str = Query("en-KE-ChilembaNeural")
 @app.post("/ask")
 async def ask(request: Request):
     data = await request.json()
-    prompt = data.get("prompt", "")
+    prompt = data.get("prompt") or data.get("question") or data.get("message") or data.get("text") or ""
     if not prompt:
         return {"answer": "Please ask a question."}
     result = model.generate_content(prompt)
