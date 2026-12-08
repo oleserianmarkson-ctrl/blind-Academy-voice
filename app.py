@@ -1,3 +1,4 @@
+
 import os
 import io
 import traceback
@@ -18,8 +19,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
-model = genai.GenerativeModel("gemini-2.0-flash")
+api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+genai.configure(api_key=api_key)
+model = genai.GenerativeModel("gemini-3.8-flash")
 
 class AskRequest(BaseModel):
     prompt: Optional[str] = None
