@@ -1,9 +1,10 @@
 import os
 import io
+import traceback
 import edge_tts
 import google.generativeai as genai
 from fastapi import FastAPI, Query
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
@@ -45,5 +46,11 @@ async def ask(data: AskRequest):
     prompt = data.prompt or data.question or data.message or data.text or ""
     if not prompt:
         return {"answer": "Please ask a question."}
-    result = model.generate_content(prompt)
-    return {"answer": result.text}
+    try:
+        result = model.generate_content(prompt)
+        text = result.text.strip() if result.text else "No answer returned."
+        return {"answer": text}
+    except Exception as e:
+        print("ASK ERROR:", e)
+        traceback.print_exc()
+        return JSONResponse(status_code=200, content={"answer": f"Gemini error: {e}"})
