@@ -2,9 +2,11 @@ import os
 import io
 import edge_tts
 import google.generativeai as genai
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Query
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Optional
 
 app = FastAPI()
 
@@ -17,6 +19,12 @@ app.add_middleware(
 
 genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 model = genai.GenerativeModel("gemini-2.0-flash")
+
+class AskRequest(BaseModel):
+    prompt: Optional[str] = None
+    question: Optional[str] = None
+    message: Optional[str] = None
+    text: Optional[str] = None
 
 @app.get("/")
 def home():
@@ -33,9 +41,8 @@ async def tts(text: str = Query(...), voice: str = Query("en-KE-ChilembaNeural")
     return Response(content=audio_bytes, media_type="audio/mpeg")
 
 @app.post("/ask")
-async def ask(request: Request):
-    data = await request.json()
-    prompt = data.get("prompt") or data.get("question") or data.get("message") or data.get("text") or ""
+async def ask(data: AskRequest):
+    prompt = data.prompt or data.question or data.message or data.text or ""
     if not prompt:
         return {"answer": "Please ask a question."}
     result = model.generate_content(prompt)
