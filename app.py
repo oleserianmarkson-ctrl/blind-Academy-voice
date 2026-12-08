@@ -1,6 +1,6 @@
-
 import os
 import io
+import re
 import traceback
 import edge_tts
 import google.generativeai as genai
@@ -29,6 +29,12 @@ class AskRequest(BaseModel):
     message: Optional[str] = None
     text: Optional[str] = None
 
+def clean_for_voice(text: str) -> str:
+    text = re.sub(r'[*#_`>]+', '', text)
+    text = re.sub(r'^\s*[-•]\s*', '', text, flags=re.MULTILINE)
+    text = re.sub(r'\n{2,}', '\n', text)
+    return text.strip()
+
 @app.get("/")
 def home():
     return {"status": "Blind Academy Voice API is running"}
@@ -49,9 +55,15 @@ async def ask(data: AskRequest):
     if not prompt:
         return {"answer": "Please ask a question."}
     try:
-        result = model.generate_content(prompt)
+        voice_prompt = (
+            "Answer in plain text only for blind students listening by voice. "
+            "No markdown, no asterisks, no hashes, no bullet symbols, no tables. "
+            "Use short simple sentences. Use numbered points like: First, Second, Third. "
+            "Question: " + prompt
+        )
+        result = model.generate_content(voice_prompt)
         text = result.text.strip() if result.text else "No answer returned."
-        return {"answer": text}
+        return {"answer": clean_for_voice(text)}
     except Exception as e:
         print("ASK ERROR:", e)
         traceback.print_exc()
