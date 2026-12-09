@@ -1,27 +1,26 @@
 import os
 import io
 import re
-import traceback
+import asyncio
 import edge_tts
-import google.generativeai as genai
+from groq import Groq
 from fastapi import FastAPI, Query
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
 
 app = FastAPI()
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+cache = {}
 
-api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-genai.configure(api_key=api_key)
-model = genai.GenerativeModel("gemini-3.8-flash")
+MODELS = [
+    "llama-3.3-70b-versatile",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b"
+]
 
 class AskRequest(BaseModel):
     prompt: Optional[str] = None
@@ -46,25 +45,42 @@ async def tts(text: str = Query(...), voice: str = Query("en-KE-ChilembaNeural")
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
             buffer.write(chunk["data"])
-    audio_bytes = buffer.getvalue()
-    return Response(content=audio_bytes, media_type="audio/mpeg")
+    return Response(content=buffer.getvalue(), media_type="audio/mpeg")
 
 @app.post("/ask")
 async def ask(data: AskRequest):
     prompt = data.prompt or data.question or data.message or data.text or ""
     if not prompt:
         return {"answer": "Please ask a question."}
-    try:
-        voice_prompt = (
-            "Answer in plain text only for blind students listening by voice. "
-            "No markdown, no asterisks, no hashes, no bullet symbols, no tables. "
-            "Use short simple sentences. Use numbered points like: First, Second, Third. "
-            "Question: " + prompt
-        )
-        result = model.generate_content(voice_prompt)
-        text = result.text.strip() if result.text else "No answer returned."
-        return {"answer": clean_for_voice(text)}
-    except Exception as e:
-        print("ASK ERROR:", e)
-        traceback.print_exc()
-        return JSONResponse(status_code=200, content={"answer": f"Gemini error: {e}"})
+    
+    key = prompt.lower().strip()
+    if key in cache:
+        return {"answer": cache[key]}
+
+    voice_prompt = (
+        "Answer in plain text only for blind students listening by voice. "
+        "No markdown, no asterisks, no hashes, no bullet symbols, no tables. "
+        "Be accurate and factual. Use short simple sentences. "
+        "Use numbered points like: First, Second, Third. "
+        "Question: " + prompt
+    )
+
+    for model_name in MODELS:
+        try:
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "user", "content": voice_prompt}],
+                temperature=0.3,
+                max_tokens=800
+            )
+            text = completion.choices[0].message.content.strip()
+            if text:
+                clean_text = clean_for_voice(text)
+                cache[key] = clean_text
+                return {"answer": clean_text}
+        except Exception as e:
+            print(f"{model_name} failed: {e}")
+            await asyncio.sleep(1)
+            continue
+
+    return {"answer": "Sorry, the service is a little busy right now. Please wait a few seconds and ask again."}
