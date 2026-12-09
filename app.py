@@ -17,6 +17,7 @@ client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 cache = {}
 
 MODELS = [
+    "llama-3.1-8b-instant",
     "llama-3.3-70b-versatile",
     "qwen/qwen3-32b",
     "openai/gpt-oss-120b"
@@ -191,24 +192,20 @@ def wrap_lines(brf_text: str, width: int) -> str:
 async def brf(data: BRFRequest):
     width = data.width or 40
     text = data.text or ""
-    # Decide language: explicit language field wins, otherwise auto-detect
     lang = (data.language or "").lower().strip()
     if lang not in ("sw", "en"):
         lang = "sw" if is_swahili_text(text) else "en"
-    
     grade = data.grade or 2
     if lang == "sw":
-        # Kiswahili: ALWAYS Grade 1, no contractions, even if grade=2 requested
         raw = text_to_grade1_brf(text)
     else:
-        # English only: Grade 2 if requested, otherwise Grade 1
         if grade == 2:
             raw = text_to_grade2_brf_en(text)
         else:
             raw = text_to_grade1_brf(text)
     return {"brf": wrap_lines(raw, width), "language": lang, "grade_used": 1 if lang=="sw" else grade}
 
-# ---------- ASK AI ----------
+# ---------- ASK AI - FAST ----------
 
 @app.post("/ask")
 async def ask(data: AskRequest):
@@ -257,7 +254,7 @@ async def ask(data: AskRequest):
                     {"role": "user", "content": user_msg}
                 ],
                 temperature=0.3,
-                max_tokens=800
+                max_tokens=500
             )
             text = completion.choices[0].message.content.strip()
             if text:
