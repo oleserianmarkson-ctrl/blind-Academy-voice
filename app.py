@@ -62,6 +62,10 @@ async def ask(data: AskRequest):
         "No markdown, no asterisks, no hashes, no bullet symbols, no tables. "
         "Be accurate and factual. Use short simple sentences. "
         "Use numbered points like: First, Second, Third. "
+        "IMPORTANT LANGUAGE RULE: Answer in the SAME language as the user's question. "
+        "If the question is in Swahili, answer fully in Swahili only. "
+        "If the question is in English, answer fully in English only. "
+        "Do not mix languages. "
         "Question: " + prompt
     )
 
