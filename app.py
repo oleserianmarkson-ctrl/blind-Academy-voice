@@ -12,7 +12,7 @@ app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 CACHE = {}
-MODELS = ["llama-3.1-8b-instant","llama-3.3-70b-versatile","gemma2-9b-it","mixtral-8x7b-32768"]
+MODELS = ["openai/gpt-oss-20b","llama-3.1-8b-instant","llama-3.3-70b-versatile","gemma2-9b-it"]
 
 @app.get("/")
 def home(): return {"status":"Blind Voice 254 backend running"}
@@ -102,7 +102,7 @@ async def ask(req: AskRequest):
             return {"answer":ans,"cached":False}
         except Exception as e:
             last_err=str(e); continue
-    raise HTTPException(503, f"AI busy, try again: {last_err}")
+    raise HTTPException(503, f"AI busy: {last_err}")
 
 EN_G1={'a':'a','b':'b','c':'c','d':'d','e':'e','f':'f','g':'g','h':'h','i':'i','j':'j','k':'k','l':'l','m':'m','n':'n','o':'o','p':'p','q':'q','r':'r','s':'s','t':'t','u':'u','v':'v','w':'w','x':'x','y':'y','z':'z','1':'a','2':'b','3':'c','4':'d','5':'e','6':'f','7':'g','8':'h','9':'i','0':'j',' ':' ','.':',',',':',','?':'?',"'":"'","-":"-"}
 EN_G2=dict(EN_G1)
