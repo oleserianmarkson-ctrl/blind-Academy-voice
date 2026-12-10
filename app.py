@@ -12,7 +12,7 @@ app = FastAPI()
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 CACHE = {}
-MODELS = ["llama-3.3-70b-versatile","llama-3.1-8b-instant","mixtral-8x7b-32768","gemma2-9b-it"]
+MODELS = ["llama-3.1-8b-instant","llama-3.3-70b-versatile","gemma2-9b-it","mixtral-8x7b-32768"]
 
 @app.get("/")
 def home(): return {"status":"Blind Voice 254 backend running"}
@@ -23,10 +23,10 @@ class TTSRequest(BaseModel):
     language: str = "en"
 
 async def speak(text, voice):
-    chunks=[text[i:i+800] for i in range(0,len(text),800)]
+    chunks=[text[i:i+1000] for i in range(0,len(text),1000)]
     audio=b""
     for c in chunks:
-        comm=edge_tts.Communicate(c, voice)
+        comm=edge_tts.Communicate(c, voice, rate="+15%")
         buf=io.BytesIO()
         async for chunk in comm.stream():
             if chunk["type"]=="audio": buf.write(chunk["data"])
@@ -89,14 +89,14 @@ async def ask(req: AskRequest):
     key=hashlib.sha256((req.question+"|"+req.context[:500]+"|"+("sw" if is_sw else "en")).encode()).hexdigest()
     if key in CACHE: return {"answer":CACHE[key],"cached":True}
     if is_sw:
-        system="Wewe ni mwalimu msaada kwa wanafunzi wasioona Kenya. Jibu kwa Kiswahili rahisi, fupi, wazi. Tumia maandishi ya kawaida, si alama za Braille. Sentensi fupi 2-4."
+        system="Wewe ni mwalimu msaada kwa wanafunzi wasioona Kenya. Jibu kwa Kiswahili rahisi kinachotiririka katika sentensi za kawaida zilizotenganishwa kwa koma na nukta. USITUMIE maneno kama 'kwanza, pili, tatu', USITUMIE nambari, USITUMIE bullet points. Andika kama hadithi fupi ya sentensi 2-4."
     else:
-        system="You are a helpful teacher for blind students in Kenya. Answer in simple, clear English. Short sentences, 2-4 sentences. Plain text, no Braille symbols."
-    prompt=f"Context:\n{req.context[:1200]}\n\nQuestion: {req.question}\n\nAnswer briefly:"
+        system="You are a helpful teacher for blind students in Kenya. Answer in simple flowing English sentences separated by commas and full stops. Do NOT say 'first point, second point, third point'. Do NOT use numbering or bullet points. Write like a short paragraph of 2-4 natural sentences."
+    prompt=f"Context:\n{req.context[:800]}\n\nQuestion: {req.question}\n\nAnswer briefly in flowing sentences:"
     last_err=None
     for model in MODELS:
         try:
-            comp=await asyncio.to_thread(client.chat.completions.create, model=model, messages=[{"role":"system","content":system},{"role":"user","content":prompt}], temperature=0.3, max_tokens=250)
+            comp=await asyncio.to_thread(client.chat.completions.create, model=model, messages=[{"role":"system","content":system},{"role":"user","content":prompt}], temperature=0.3, max_tokens=180)
             ans=comp.choices[0].message.content.strip()
             CACHE[key]=ans
             return {"answer":ans,"cached":False}
