@@ -5,7 +5,7 @@ import asyncio
 import edge_tts
 from groq import Groq
 from fastapi import FastAPI, Query
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
@@ -23,6 +23,10 @@ MODELS = [
     "openai/gpt-oss-120b"
 ]
 
+VOICES_EN = ["en-KE-AsiliaNeural", "en-KE-ChilembaNeural", "en-US-GuyNeural", "en-US-AriaNeural"]
+VOICES_SW = ["sw-KE-ZuriNeural", "sw-KE-RafikiNeural", "sw-TZ-RehemaNeural", "sw-TZ-DaudiNeural"]
+ALL_VOICES = VOICES_EN + VOICES_SW
+
 class AskRequest(BaseModel):
     prompt: Optional[str] = None
     question: Optional[str] = None
@@ -34,8 +38,9 @@ class AskRequest(BaseModel):
 
 class TTSRequest(BaseModel):
     text: str
-    voice: Optional[str] = "en-KE-ChilembaNeural"
+    voice: Optional[str] = None
     rate: Optional[str] = "+0%"
+    language: Optional[str] = None
 
 class BRFRequest(BaseModel):
     text: str
@@ -49,27 +54,76 @@ def clean_for_voice(text: str) -> str:
     text = re.sub(r'\n{2,}', '\n', text)
     return text.strip()
 
+def first_sentences(text: str, n: int = 4) -> str:
+    clean = re.sub(r'\s+', ' ', text).strip()
+    parts = re.findall(r'[^.!?]+[.!?]+', clean)
+    if not parts:
+        return clean[:800]
+    return ' '.join(parts[:n]).strip()
+
+def pick_voice(requested: Optional[str], text: str, language: Optional[str] = None) -> str:
+    if requested and requested in ALL_VOICES:
+        return requested
+    lang = (language or "").lower().strip()
+    if lang not in ("sw", "en"):
+        if requested and requested.startswith("sw-"):
+            lang = "sw"
+        elif requested and requested.startswith("en-"):
+            lang = "en"
+        else:
+            lang = "sw" if is_swahili_text(text) else "en"
+    return VOICES_SW[0] if lang == "sw" else VOICES_EN[0]
+
+def detect_lang(voice: str, language: str, question: str, context: str) -> str:
+    # Voice has highest priority - this fixes Swahili voice answering in English
+    if voice:
+        if voice.startswith("sw-"):
+            return "sw"
+        if voice.startswith("en-"):
+            return "en"
+    lang = (language or "").lower().strip()
+    if lang in ("sw", "en"):
+        return lang
+    if is_swahili_text(question):
+        return "sw"
+    if context and is_swahili_text(context):
+        # Only use context if question is very short/ambiguous
+        if len(question.split()) <= 3:
+            return "sw"
+    return "en" if not is_swahili_text(question) else "sw"
+
 @app.get("/")
 def home():
-    return {"status": "Blind Academy Voice API is running"}
+    return {"status": "Blind Academy Voice API is running", "voices_en": VOICES_EN, "voices_sw": VOICES_SW}
 
-@app.get("/tts")
-async def tts_get(text: str = Query(...), voice: str = Query("en-KE-ChilembaNeural"), rate: str = Query("+0%")):
+@app.get("/voices")
+def voices():
+    return {"en": VOICES_EN, "sw": VOICES_SW}
+
+async def tts_stream(text: str, voice: str, rate: str):
     communicate = edge_tts.Communicate(text, voice, rate=rate)
-    buffer = io.BytesIO()
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
-            buffer.write(chunk["data"])
-    return Response(content=buffer.getvalue(), media_type="audio/mpeg")
+            yield chunk["data"]
+
+@app.get("/tts")
+async def tts_get(text: str = Query(...), voice: str = Query(None), rate: str = Query("+0%"), language: str = Query(None), first: bool = Query(False)):
+    if first:
+        text = first_sentences(text, 4)
+    v = pick_voice(voice, text, language)
+    return StreamingResponse(tts_stream(text, v, rate), media_type="audio/mpeg")
 
 @app.post("/tts")
 async def tts_post(data: TTSRequest):
-    communicate = edge_tts.Communicate(data.text, data.voice or "en-KE-ChilembaNeural", rate=data.rate or "+0%")
-    buffer = io.BytesIO()
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            buffer.write(chunk["data"])
-    return Response(content=buffer.getvalue(), media_type="audio/mpeg")
+    v = pick_voice(data.voice, data.text, data.language)
+    return StreamingResponse(tts_stream(data.text, v, data.rate or "+0%"), media_type="audio/mpeg")
+
+@app.post("/tts-first")
+async def tts_first(data: TTSRequest):
+    # Fast path: only first 3-4 sentences, plays immediately on upload
+    text = first_sentences(data.text, 4)
+    v = pick_voice(data.voice, text, data.language)
+    return StreamingResponse(tts_stream(text, v, data.rate or "+0%"), media_type="audio/mpeg")
 
 # ---------- BRAILLE ----------
 
@@ -86,7 +140,7 @@ GROUP_SIGNS_EN = [
 ]
 
 DIGITS = {'1':'a','2':'b','3':'c','4':'d','5':'e','6':'f','7':'g','8':'h','9':'i','0':'j'}
-PUNCT = {'.':'4', ',':'1', ';':'2', ':':'3', '!':'6', '?':'8', '-':'-', "'":"'", '"':'7', '(':'7', ')':'7', '/':'/'}
+PUNCT = {'.':'4', ',':'1', '-':'-', "'":"'", '"':'7'}
 
 SWAHILI_WORDS = {
     "na","ya","wa","kwa","katika","ni","gani","lini","wapi","nini","sasa","leo",
@@ -109,6 +163,7 @@ def is_swahili_text(text: str) -> bool:
 def base_to_brf_ascii(text: str) -> str:
     result = ""
     in_number = False
+    contraction_chars = set("&=*!)%:;$><(?/_+^")
     for ch in text:
         if ch == '\n':
             in_number = False
@@ -116,6 +171,9 @@ def base_to_brf_ascii(text: str) -> str:
         elif ch.isspace():
             in_number = False
             result += ' '
+        elif ch in contraction_chars:
+            in_number = False
+            result += ch
         elif ch in DIGITS:
             if not in_number:
                 result += '#'
@@ -130,9 +188,6 @@ def base_to_brf_ascii(text: str) -> str:
         elif ch in PUNCT:
             in_number = False
             result += PUNCT[ch]
-        elif ch in "&=*!)%:;$><(?/_+^":
-            in_number = False
-            result += ch
         else:
             in_number = False
             result += ' '
@@ -142,23 +197,26 @@ def text_to_grade1_brf(text: str) -> str:
     return base_to_brf_ascii(text)
 
 def text_to_grade2_brf_en(text: str) -> str:
-    words = re.findall(r"\S+|\s+", text)
-    out_words = []
-    for w in words:
-        if w.isspace():
-            out_words.append(w)
+    tokens = re.findall(r"[A-Za-z]+|[^A-Za-z\s]|\s+", text)
+    out = []
+    for tok in tokens:
+        if tok.isspace():
+            out.append(tok)
             continue
-        stripped = w.strip(".,;:!?\"'()[]")
-        lower = stripped.lower()
+        if not tok.isalpha():
+            out.append(tok)
+            continue
+        lower = tok.lower()
         if lower in WHOLE_WORDS_EN:
-            w = w.replace(stripped, WHOLE_WORDS_EN[lower])
-            out_words.append(w)
-        else:
-            tmp = w
-            for sign_text, code in sorted(GROUP_SIGNS_EN, key=lambda x: -len(x[0])):
-                tmp = tmp.replace(sign_text, code).replace(sign_text.upper(), code)
-            out_words.append(tmp)
-    contracted = "".join(out_words)
+            prefix = ',' if tok.isupper() else ''
+            out.append(prefix + WHOLE_WORDS_EN[lower])
+            continue
+        tmp = tok
+        for sign_text, code in sorted(GROUP_SIGNS_EN, key=lambda x: -len(x[0])):
+            pattern = re.compile(re.escape(sign_text), re.IGNORECASE)
+            tmp = pattern.sub(code, tmp)
+        out.append(tmp)
+    contracted = "".join(out)
     return base_to_brf_ascii(contracted)
 
 def wrap_lines(brf_text: str, width: int) -> str:
@@ -211,32 +269,22 @@ async def brf(data: BRFRequest):
 async def ask(data: AskRequest):
     raw_question = data.question or data.prompt or data.message or data.text or ""
     if not raw_question:
-        return {"answer": "Please ask a question."}
+        return {"answer": "Please ask a question.", "language": "en"}
     
-    voice = data.voice or ""
-    lang = data.language or ""
-    if not lang:
-        if voice.startswith("sw-"):
-            lang = "sw"
-        elif voice:
-            lang = "en"
-        else:
-            lang = "sw" if is_swahili_text(raw_question) else "en"
-    
-    lang = lang.lower().strip()
-    if lang not in ("sw", "en"):
-        lang = "sw" if voice.startswith("sw-") else "en"
-
-    key = lang + ":" + raw_question.lower().strip() + ":" + (data.context or "")[:200].lower()
+    lang = detect_lang(data.voice or "", data.language or "", raw_question, data.context or "")
+    key = lang + ":" + raw_question.lower().strip() + ":" + (data.context or "")[:200].lower() + ":" + (data.voice or "")
     if key in cache:
-        return {"answer": cache[key]}
+        return {"answer": cache[key], "language": lang}
 
     lang_name = "Swahili" if lang == "sw" else "English"
     system_msg = (
         "You are a helpful teacher for blind students listening by voice. "
         "Answer in plain text only. No markdown, no asterisks, no hashes, no bullet symbols, no tables. "
-        "Be accurate and factual. Use short simple sentences. Use numbered points like: First, Second, Third. "
-        f"CRITICAL: You MUST answer ONLY in {lang_name}. Do not use any other language at all."
+        "Be accurate and factual. Use short simple sentences. "
+        "If you list points, say directly: Number one, Number two, Number three. "
+        "Do NOT say First, Second, Third. Do NOT say First I don't know, Second I don't know. Just give the answer directly. "
+        f"CRITICAL: You MUST answer ONLY in {lang_name}. Do not use any other language at all. "
+        f"This is mandatory because the selected voice is {'Swahili' if lang=='sw' else 'English'}."
     )
     
     context = (data.context or "").strip()
@@ -260,10 +308,10 @@ async def ask(data: AskRequest):
             if text:
                 clean_text = clean_for_voice(text)
                 cache[key] = clean_text
-                return {"answer": clean_text}
+                return {"answer": clean_text, "language": lang}
         except Exception as e:
             print(f"{model_name} failed: {e}")
             await asyncio.sleep(1)
             continue
 
-    return {"answer": "Sorry, the service is a little busy right now. Please wait a few seconds and ask again."}
+    return {"answer": "Sorry, the service is a little busy right now. Please wait a few seconds and ask again.", "language": lang}
