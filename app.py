@@ -1,4 +1,4 @@
-import io, os, re, hashlib, asyncio
+import io, os, re, hashlib, asyncio, base64
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -13,6 +13,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 CACHE = {}
 MODELS = ["openai/gpt-oss-20b","llama-3.1-8b-instant","llama-3.3-70b-versatile","gemma2-9b-it"]
+VISION_MODEL = "llama-3.2-11b-vision-preview"
 
 @app.get("/")
 def home(): return {"status":"Blind Voice 254 backend running"}
@@ -67,7 +68,9 @@ async def extract(file: UploadFile = File(...)):
         name=file.filename.lower()
         if name.endswith(".pdf"):
             reader=PdfReader(io.BytesIO(data))
-            text="\n".join((p.extract_text() or "") for p in reader.pages)
+            text=""
+            for i,p in enumerate(reader.pages, start=1):
+                text+=f"\nPage {i}\n" + (p.extract_text() or "") + "\n"
         elif name.endswith(".docx"):
             doc=docx.Document(io.BytesIO(data))
             text="\n".join(p.text for p in doc.paragraphs)
@@ -158,3 +161,42 @@ def to_brf_text(text, width, grade, language):
 def brf(req: BRFRequest):
     brf_text, grade_used = to_brf_text(req.text, req.width, req.grade, req.language)
     return {"brf":brf_text,"grade_used":grade_used,"language":req.language,"width":req.width}
+
+class DescribeRequest(BaseModel):
+    image: str
+    mode: str = "short"
+    language: str = "en"
+
+@app.post("/describe")
+async def describe(req: DescribeRequest):
+    try:
+        img_data = req.image
+        if "," in img_data:
+            header, img_data = img_data.split(",", 1)
+        else:
+            header = "data:image/jpeg;base64,"
+        try:
+            base64.b64decode(img_data[:100])
+        except Exception:
+            raise HTTPException(400, "Invalid image data")
+        is_sw = req.language == "sw"
+        if req.mode == "short":
+            prompt = "Wewe ni macho ya mwanafunzi asiyeona. Angalia picha. Jibu Kiswahili kifupi sana, maneno 8 au chini. Mfano: Kitabu. Biolojia. Ukurasa 12." if is_sw else "You are eyes for a blind student. Look at image. Answer VERY SHORT, max 8 words. Example: Book. Biology. Page 12."
+            max_tok = 50
+        else:
+            prompt = "Wewe ni macho ya mwanafunzi asiyeona. Eleza picha kwa Kiswahili rahisi kinachotiririka. Sema kilicho mbele, soma maandishi neno kwa neno, na vitu muhimu. Sentensi fupi wazi." if is_sw else "You are eyes for a blind student. Describe image in simple flowing English. Say what is in front, read any text word by word, mention important objects. Short clear sentences."
+            max_tok = 400
+        def call_vision():
+            return client.chat.completions.create(
+                model=VISION_MODEL,
+                messages=[{"role": "user", "content": [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": f"{header},{img_data}"}}]}],
+                temperature=0.2,
+                max_tokens=max_tok
+            )
+        comp = await asyncio.to_thread(call_vision)
+        description = comp.choices[0].message.content.strip()
+        return {"description": description}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(503, f"Look for me busy: {str(e)}")
