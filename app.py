@@ -23,15 +23,54 @@ class TTSRequest(BaseModel):
     voice: str = "en-KE-AsiliaNeural"
     language: str = "en"
 
+# ===== HUMAN TONE + SOFT + PAUSING - WORKS FOR ALL 8 VOICES =====
+def get_tone_and_cue(text, voice):
+    t = text.lower()
+    is_sw = voice.startswith("sw-")
+
+    # IMPORTANT - soft, slow, firm, with pause
+    if any(k in t for k in ["important", "exam", "must remember", "definition", "note:", "muhimu", "mtihani"]):
+        cue = "Sikiliza vizuri, ... " if is_sw else "Listen carefully, ... "
+        profile = {"rate": "+0%", "pitch": "-5Hz", "volume": "-2%"}
+        return cue, profile
+
+    # EXAMPLE - warm, a bit lighter, with pause
+    if any(k in t for k in ["example", "e.g.", "for instance", "mfano"]):
+        cue = "Fikiria hivi, ... " if is_sw else "Imagine this, ... "
+        profile = {"rate": "+10%", "pitch": "+3Hz", "volume": "-3%"}
+        return cue, profile
+
+    # SUMMARY - gentle, slow, soft
+    if any(k in t for k in ["summary", "conclusion", "muhtasari", "hitimisho"]):
+        cue = "Hebu tukumbuke, ... " if is_sw else "Now, let us recap, ... "
+        profile = {"rate": "+0%", "pitch": "-2Hz", "volume": "-5%"}
+        return cue, profile
+
+    # NORMAL - soft, natural, not fast
+    return "", {"rate": "+8%", "pitch": "-2Hz", "volume": "-4%"}
+
 async def speak(text, voice):
-    chunks=[text[i:i+1000] for i in range(0,len(text),1000)]
-    audio=b""
+    # Split by sentence, so tone changes per sentence and never cuts mid-sentence
+    chunks = re.findall(r'[^.!?]+[.!?]+|[^.!?]+$', text)
+    audio = b""
     for c in chunks:
-        comm=edge_tts.Communicate(c, voice, rate="+15%")
-        buf=io.BytesIO()
+        c = c.strip()
+        if not c:
+            continue
+        cue, p = get_tone_and_cue(c, voice)
+        # "..." = human pause / breath in Edge TTS
+        full_text = cue + c + " ... "
+        comm = edge_tts.Communicate(
+            full_text, voice,
+            rate=p["rate"],
+            pitch=p["pitch"],
+            volume=p["volume"]
+        )
+        buf = io.BytesIO()
         async for chunk in comm.stream():
-            if chunk["type"]=="audio": buf.write(chunk["data"])
-        audio+=buf.getvalue()
+            if chunk["type"] == "audio":
+                buf.write(chunk["data"])
+        audio += buf.getvalue()
     return audio
 
 @app.get("/tts")
