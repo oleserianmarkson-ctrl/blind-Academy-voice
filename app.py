@@ -1,4 +1,4 @@
-import io, os, re, hashlib, asyncio, base64
+import io, os, re, hashlib, asyncio, base64, random
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
@@ -23,49 +23,143 @@ class TTSRequest(BaseModel):
     voice: str = "en-KE-AsiliaNeural"
     language: str = "en"
 
-# ===== HUMAN TONE + SOFT + PAUSING - WORKS FOR ALL 8 VOICES =====
-def get_tone_and_cue(text, voice):
+# ===== WELCOME INTRO - ENGLISH + SWAHILI =====
+def get_intro(voice, text):
+    is_sw = voice.startswith("sw-")
+    topic = " ".join(text.split()[:4])
+    if is_sw:
+        return f"Hello, karibu Blind Academy. Umepakia noti zako kuhusu {topic}. Nitakusomea, kaa nami tunaposonga pamoja. ... "
+    else:
+        return f"Hello, welcome to Blind Academy. You've uploaded your notes about {topic}. I'm going to read for you, so stay tuned as we move together. ... "
+
+# ===== EXPANDED EMOTIONS - ENGLISH + SWAHILI + INCLUSIVE =====
+EMOTIONS = {
+    "hurt": {
+        "words": ["hurt","pain","sad","death","died","loss","cry","crying","lonely","grief","mourning","funeral","sick","illness","disease","hospital","suffering","broken","heartbreak","maumivu","huzuni","kifo","kilio","ugonjwa","pole","umia","mateso","upweke"],
+        "cue_en": "Take your time, ... ",
+        "cue_sw": "Pole, ... chukua muda wako, ... ",
+        "profile": {"rate": "-15%", "pitch": "-10Hz", "volume": "-8%"}
+    },
+    "love": {
+        "words": ["love","loved","lover","romance","wedding","marriage","family","friend","friendship","care","kindness","upendo","mapenzi","familia","rafiki","mpendwa","penda"],
+        "cue_en": "This one is emotional, ... ",
+        "cue_sw": "Hii ni ya hisia, ... ",
+        "profile": {"rate": "+0%", "pitch": "+2Hz", "volume": "-6%"}
+    },
+    "happy": {
+        "words": ["happy","joy","joyful","celebrate","celebration","success","win","won","party","birthday","graduation","furaha","sherehe","ushindi","kuhitimu","siku ya kuzaliwa"],
+        "cue_en": "This is a happy one, ... ",
+        "cue_sw": "Hii ni ya furaha, ... ",
+        "profile": {"rate": "+12%", "pitch": "+5Hz", "volume": "-2%"}
+    },
+    "angry": {
+        "words": ["angry","anger","furious","fight","conflict","war","injustice","corruption","protest","hasibu","hasira","vita","dhuluma","rushwa","uongo"],
+        "cue_en": "Listen, this one is strong, ... ",
+        "cue_sw": "Sikiliza, hii ni kali, ... ",
+        "profile": {"rate": "+5%", "pitch": "-5Hz", "volume": "+3%"}
+    },
+    "fear": {
+        "words": ["fear","scared","afraid","anxiety","worry","stress","panic","danger","threat","hofia","wasiwasi","hatari","oga","huzuni"],
+        "cue_en": "Breathe, ... take it slow, ... ",
+        "cue_sw": "Pumua, ... pole pole, ... ",
+        "profile": {"rate": "-10%", "pitch": "-5Hz", "volume": "-6%"}
+    },
+    "hope": {
+        "words": ["hope","hopeful","faith","believe","dream","future","courage","brave","matumaini","imani","ndoto","ujasiri","tumaini"],
+        "cue_en": "Hold on to hope, ... ",
+        "cue_sw": "Shikilia matumaini, ... ",
+        "profile": {"rate": "+5%", "pitch": "+0Hz", "volume": "-3%"}
+    },
+    "motivation": {
+        "words": ["motivation","inspire","inspiration","discipline","hard work","never give up","achieve","goal","focus","bidii","malengo","mafanikio","motisha","hamasa"],
+        "cue_en": "Listen, this will push you, ... ",
+        "cue_sw": "Sikiliza, hii itakusukuma, ... ",
+        "profile": {"rate": "+8%", "pitch": "+2Hz", "volume": "+2%"}
+    },
+    "professional": {
+        "words": ["professional","business","law","contract","policy","procedure","formal","meeting","company","management","finance","marketing","kazi","sheria","biashara","kampuni","usimamizi","fedha"],
+        "cue_en": "",
+        "cue_sw": "",
+        "profile": {"rate": "+10%", "pitch": "+0Hz", "volume": "+0%"}
+    },
+    "religious": {
+        "words": ["god","jesus","bible","quran","prayer","church","mosque","faith","spirit","holy","mungu","yesu","biblia","quran","sala","kanisa","msikiti","roho","takatifu","maombi"],
+        "cue_en": "Let us listen with respect, ... ",
+        "cue_sw": "Tusikilize kwa heshima, ... ",
+        "profile": {"rate": "-5%", "pitch": "-3Hz", "volume": "-5%"}
+    },
+    "science": {
+        "words": ["photosynthesis","biology","chemistry","physics","atom","cell","energy","gravity","experiment","sayansi","biolojia","kemia","fizikia","jaribio"],
+        "cue_en": "Let us think about this, ... ",
+        "cue_sw": "Hebu tufikirie, ... ",
+        "profile": {"rate": "+0%", "pitch": "-2Hz", "volume": "-3%"}
+    },
+    "history": {
+        "words": ["history","ancient","colonial","independence","king","queen","empire","historia","uhuru","ukoloni","mfalme"],
+        "cue_en": "Let us go back in time, ... ",
+        "cue_sw": "Turudi nyuma kidogo, ... ",
+        "profile": {"rate": "+2%", "pitch": "-2Hz", "volume": "-3%"}
+    },
+    "important": {
+        "words": ["important","exam","must remember","definition","note:","crucial","key point","muhimu","mtihani","kumbuka"],
+        "cue_en": "Listen carefully, ... ",
+        "cue_sw": "Sikiliza vizuri, ... ",
+        "profile": {"rate": "+0%", "pitch": "-5Hz", "volume": "-2%"}
+    },
+    "example": {
+        "words": ["example","e.g.","for instance","mfano","hadithi"],
+        "cue_en": "Imagine this, ... ",
+        "cue_sw": "Fikiria hivi, ... ",
+        "profile": {"rate": "+10%", "pitch": "+3Hz", "volume": "-3%"}
+    },
+    "summary": {
+        "words": ["summary","conclusion","muhtasari","hitimisho"],
+        "cue_en": "So, ... let us recap, ... ",
+        "cue_sw": "Hebu tukumbuke, ... ",
+        "profile": {"rate": "+0%", "pitch": "-2Hz", "volume": "-5%"}
+    },
+    "question": {
+        "words": ["what","why","how","when","where","nini","kwanini","vipi","lini","wapi"],
+        "cue_en": "Good question, ... ",
+        "cue_sw": "Swali zuri, ... ",
+        "profile": {"rate": "+8%", "pitch": "+2Hz", "volume": "-3%"}
+    },
+}
+
+def get_emotion(text, voice, is_first=False):
     t = text.lower()
     is_sw = voice.startswith("sw-")
-
-    # IMPORTANT - soft, slow, firm, with pause
-    if any(k in t for k in ["important", "exam", "must remember", "definition", "note:", "muhimu", "mtihani"]):
-        cue = "Sikiliza vizuri, ... " if is_sw else "Listen carefully, ... "
-        profile = {"rate": "+0%", "pitch": "-5Hz", "volume": "-2%"}
-        return cue, profile
-
-    # EXAMPLE - warm, a bit lighter, with pause
-    if any(k in t for k in ["example", "e.g.", "for instance", "mfano"]):
-        cue = "Fikiria hivi, ... " if is_sw else "Imagine this, ... "
-        profile = {"rate": "+10%", "pitch": "+3Hz", "volume": "-3%"}
-        return cue, profile
-
-    # SUMMARY - gentle, slow, soft
-    if any(k in t for k in ["summary", "conclusion", "muhtasari", "hitimisho"]):
-        cue = "Hebu tukumbuke, ... " if is_sw else "Now, let us recap, ... "
-        profile = {"rate": "+0%", "pitch": "-2Hz", "volume": "-5%"}
-        return cue, profile
-
-    # NORMAL - soft, natural, not fast
-    return "", {"rate": "+8%", "pitch": "-2Hz", "volume": "-4%"}
+    if is_first:
+        cue = "Sawa, ... tuongee kuhusu ... " if is_sw else "Okay, ... let's talk about ... "
+        return cue, {"rate": "+5%", "pitch": "-2Hz", "volume": "-4%"}, voice
+    for name, data in EMOTIONS.items():
+        if any(k in t for k in data["words"]):
+            cue = data["cue_sw"] if is_sw else data["cue_en"]
+            return cue, data["profile"], voice
+    # Normal - natural breathing filler sometimes
+    cue = random.choice(["", "", "And, ... ", "So, ... ", "Now, ... "]) if not is_sw else random.choice(["", "", "Na, ... ", "Sasa, ... "])
+    return cue, {"rate": "+8%", "pitch": "-2Hz", "volume": "-4%"}, voice
 
 async def speak(text, voice):
-    # Split by sentence, so tone changes per sentence and never cuts mid-sentence
     chunks = re.findall(r'[^.!?]+[.!?]+|[^.!?]+$', text)
     audio = b""
-    for c in chunks:
+    # 1. WELCOME FIRST
+    intro = get_intro(voice, text)
+    comm = edge_tts.Communicate(intro, voice, rate="+5%", pitch="-2Hz", volume="-3%")
+    buf = io.BytesIO()
+    async for chunk in comm.stream():
+        if chunk["type"] == "audio":
+            buf.write(chunk["data"])
+    audio += buf.getvalue()
+    # 2. READ NOTES WITH EMOTION + BREATHING
+    for i, c in enumerate(chunks):
         c = c.strip()
         if not c:
             continue
-        cue, p = get_tone_and_cue(c, voice)
-        # "..." = human pause / breath in Edge TTS
+        cue, p, use_voice = get_emotion(c, voice, is_first=(i==0))
+        c = c.replace(",", ", ... ")
         full_text = cue + c + " ... "
-        comm = edge_tts.Communicate(
-            full_text, voice,
-            rate=p["rate"],
-            pitch=p["pitch"],
-            volume=p["volume"]
-        )
+        comm = edge_tts.Communicate(full_text, use_voice, rate=p["rate"], pitch=p["pitch"], volume=p["volume"])
         buf = io.BytesIO()
         async for chunk in comm.stream():
             if chunk["type"] == "audio":
