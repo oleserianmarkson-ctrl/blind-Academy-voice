@@ -11,11 +11,11 @@ import edge_tts
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from groq import Groq
+from groq import AsyncGroq
 from pydantic import BaseModel
 from PyPDF2 import PdfReader
 
-app = FastAPI(title="Blind Voice 254 / Blind Academy Backend", version="2.1.0")
+app = FastAPI(title="Blind Voice 254 / Blind Academy Backend", version="2.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -25,14 +25,14 @@ app.add_middleware(
 )
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
+client = AsyncGroq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 
 QA_CACHE: dict[str, str] = {}
 AUDIO_CACHE: dict[str, bytes] = {}
 MAX_QA_CACHE = 200
 MAX_AUDIO_CACHE = 120
 
-# Active fast Groq models (2026 production & multimodal catalog)
+# Active Groq models
 MODELS = [
     "openai/gpt-oss-20b",
     "openai/gpt-oss-120b",
@@ -101,7 +101,7 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", " ".join(out_words)).strip()
 
 
-# ===== NATURAL TONE & PROSODY PROFILES (EN + SW) =====
+# ===== EXPRESSIVE TONE & PROSODY PROFILES (EN + SW) =====
 EMOTIONS = {
     "hurt": {
         "words": [
@@ -109,49 +109,49 @@ EMOTIONS = {
             "grief", "funeral", "sick", "hospital", "suffering", "heartbreak",
             "maumivu", "huzuni", "kifo", "kilio", "ugonjwa", "pole", "mateso", "upweke",
         ],
-        "profile": {"rate": -14, "pitch": "-10Hz", "volume": "-6%"},
+        "profile": {"rate": -16, "pitch": "-12Hz", "volume": "-7%"},
     },
     "love": {
         "words": [
             "love", "loved", "romance", "wedding", "marriage", "family",
             "friend", "kindness", "upendo", "mapenzi", "familia", "rafiki", "mpendwa",
         ],
-        "profile": {"rate": -5, "pitch": "+4Hz", "volume": "-3%"},
+        "profile": {"rate": -7, "pitch": "+5Hz", "volume": "-4%"},
     },
     "happy": {
         "words": [
             "happy", "joy", "celebrate", "success", "win", "party",
             "birthday", "graduation", "furaha", "sherehe", "ushindi", "kuhitimu",
         ],
-        "profile": {"rate": +9, "pitch": "+8Hz", "volume": "+1%"},
+        "profile": {"rate": +11, "pitch": "+9Hz", "volume": "+2%"},
     },
     "angry": {
         "words": [
             "angry", "anger", "fight", "conflict", "war", "injustice",
             "corruption", "protest", "hasira", "vita", "dhuluma", "rushwa",
         ],
-        "profile": {"rate": +5, "pitch": "-8Hz", "volume": "+4%"},
+        "profile": {"rate": +6, "pitch": "-9Hz", "volume": "+5%"},
     },
     "fear": {
         "words": [
             "fear", "scared", "afraid", "anxiety", "worry", "stress",
             "panic", "danger", "hofia", "wasiwasi", "hatari", "oga",
         ],
-        "profile": {"rate": -10, "pitch": "-6Hz", "volume": "-5%"},
+        "profile": {"rate": -12, "pitch": "-7Hz", "volume": "-6%"},
     },
     "hope": {
         "words": [
             "hope", "faith", "believe", "dream", "future", "courage",
             "brave", "matumaini", "imani", "ndoto", "ujasiri",
         ],
-        "profile": {"rate": +3, "pitch": "+5Hz", "volume": "+0%"},
+        "profile": {"rate": +4, "pitch": "+6Hz", "volume": "+1%"},
     },
     "motivation": {
         "words": [
             "motivation", "inspire", "discipline", "hard work",
             "never give up", "achieve", "goal", "bidii", "malengo", "motisha",
         ],
-        "profile": {"rate": +7, "pitch": "+6Hz", "volume": "+3%"},
+        "profile": {"rate": +9, "pitch": "+7Hz", "volume": "+4%"},
     },
     "professional": {
         "words": [
@@ -167,41 +167,51 @@ EMOTIONS = {
             "mosque", "spirit", "holy", "mungu", "yesu", "biblia",
             "sala", "kanisa", "msikiti", "roho", "maombi",
         ],
-        "profile": {"rate": -8, "pitch": "-5Hz", "volume": "-4%"},
+        "profile": {"rate": -9, "pitch": "-6Hz", "volume": "-5%"},
     },
     "science": {
         "words": [
             "photosynthesis", "biology", "chemistry", "physics", "atom",
             "cell", "energy", "experiment", "sayansi", "biolojia", "kemia", "fizikia",
         ],
-        "profile": {"rate": -3, "pitch": "-2Hz", "volume": "+0%"},
+        "profile": {"rate": -4, "pitch": "-2Hz", "volume": "+1%"},
     },
     "history": {
         "words": [
             "history", "ancient", "colonial", "independence", "king",
             "empire", "historia", "uhuru", "ukoloni",
         ],
-        "profile": {"rate": -2, "pitch": "-4Hz", "volume": "-1%"},
+        "profile": {"rate": -3, "pitch": "-4Hz", "volume": "-1%"},
     },
     "important": {
         "words": [
             "important", "exam", "must remember", "definition", "crucial",
             "key point", "note that", "muhimu", "mtihani", "kumbuka",
         ],
-        "profile": {"rate": -8, "pitch": "-6Hz", "volume": "+3%"},
+        "profile": {"rate": -10, "pitch": "-7Hz", "volume": "+4%"},
     },
     "example": {
         "words": ["example", "for instance", "imagine", "mfano", "hadithi"],
-        "profile": {"rate": +6, "pitch": "+5Hz", "volume": "+0%"},
+        "profile": {"rate": +8, "pitch": "+6Hz", "volume": "+1%"},
     },
     "summary": {
         "words": ["summary", "conclusion", "in short", "muhtasari", "hitimisho"],
-        "profile": {"rate": -4, "pitch": "-4Hz", "volume": "-2%"},
+        "profile": {"rate": -5, "pitch": "-4Hz", "volume": "-2%"},
     },
 }
 
 DEFAULT_PROFILE = {"rate": 0, "pitch": "+0Hz", "volume": "+0%"}
-QUESTION_PROFILE = {"rate": +2, "pitch": "+9Hz", "volume": "+1%"}
+QUESTION_PROFILE = {"rate": +3, "pitch": "+11Hz", "volume": "+2%"}
+PIVOT_PROFILE = {"rate": -6, "pitch": "-3Hz", "volume": "+2%"}
+
+PIVOT_RE = re.compile(
+    r"\b(however|but|therefore|meaning|in contrast|on the other hand|lakini|kwa hiyo|yaani)\b",
+    re.IGNORECASE,
+)
+QUESTION_START_RE = re.compile(
+    r"^(what|why|how|when|where|who|which|can|could|would|should|is|are|do|does|nini|kwa nini|vipi|lini|wapi|nani)\b",
+    re.IGNORECASE,
+)
 
 
 def detect_mood(text: str) -> str:
@@ -212,12 +222,15 @@ def detect_mood(text: str) -> str:
     return "normal"
 
 
-def get_sentence_profile(sentence: str, paragraph_mood: str) -> dict:
-    s_mood = detect_mood(sentence)
+def get_beat_profile(beat: str, paragraph_mood: str) -> dict:
+    s = beat.strip()
+    s_mood = detect_mood(s)
     if s_mood != "normal":
         return EMOTIONS[s_mood]["profile"]
-    if sentence.rstrip().endswith("?"):
+    if s.endswith("?") or QUESTION_START_RE.match(s):
         return QUESTION_PROFILE
+    if PIVOT_RE.search(s):
+        return PIVOT_PROFILE
     if paragraph_mood in EMOTIONS:
         return EMOTIONS[paragraph_mood]["profile"]
     return DEFAULT_PROFILE
@@ -232,8 +245,33 @@ def speed_to_rate(speed: float, emotion_offset: int) -> str:
 def shape_natural_pauses(text: str) -> str:
     t = text.replace(":", ": ... ")
     t = t.replace(";", "; ... ")
+    t = re.sub(r"\s+[—–-]\s+", " ... ", t)
     t = re.sub(r",\s+", ", .. ", t)
     return t
+
+
+def split_into_beats(paragraph: str) -> List[str]:
+    sentences = re.findall(r"[^.!?]+[.!?]+|[^.!?]+$", paragraph)
+    beats: List[str] = []
+    for raw_s in sentences:
+        s = raw_s.strip()
+        if not s:
+            continue
+        clauses = re.split(r"(?<=[,;:])\s+|\s+[—–-]\s+", s)
+        buf = ""
+        for cl in clauses:
+            cl = cl.strip()
+            if not cl:
+                continue
+            if len(buf) + len(cl) + 1 <= 155:
+                buf = f"{buf} {cl}".strip()
+            else:
+                if buf:
+                    beats.append(buf)
+                buf = cl
+        if buf:
+            beats.append(buf)
+    return beats
 
 
 async def synth_segment(text: str, voice: str, rate: str, pitch: str, volume: str) -> bytes:
@@ -258,8 +296,6 @@ async def speak(text: str, voice: str, with_intro: bool = False, speed: float = 
     paragraphs = [p.strip() for p in cleaned_full.split("\n") if p.strip()] or [cleaned_full]
     current_mood = "normal"
 
-    # Keep consecutive sentences with matching tone grouped, but cap block size
-    # so tone shifts remain clear while avoiding excessive network requests.
     grouped_blocks: List[Tuple[dict, str]] = []
 
     for para in paragraphs:
@@ -267,17 +303,13 @@ async def speak(text: str, voice: str, with_intro: bool = False, speed: float = 
         if para_mood != "normal":
             current_mood = para_mood
 
-        sentences = re.findall(r"[^.!?]+[.!?]+|[^.!?]+$", para)
-        for raw_s in sentences:
-            s = raw_s.strip()
-            if not s:
-                continue
-            prof = get_sentence_profile(s, current_mood)
-            paced = shape_natural_pauses(s) + " ... "
+        for beat in split_into_beats(para):
+            prof = get_beat_profile(beat, current_mood)
+            paced = shape_natural_pauses(beat) + " ... "
             if (
                 grouped_blocks
                 and grouped_blocks[-1][0] == prof
-                and len(grouped_blocks[-1][1]) + len(paced) <= 280
+                and len(grouped_blocks[-1][1]) + len(paced) <= 220
             ):
                 grouped_blocks[-1] = (prof, grouped_blocks[-1][1] + paced)
             else:
@@ -286,11 +318,11 @@ async def speak(text: str, voice: str, with_intro: bool = False, speed: float = 
     tasks = []
     if with_intro:
         intro = (
-            "Karibu Blind Academy. ... Noti zako ziko tayari, ... tuanze pamoja. ... "
+            "Karibu Blind Academy. ... Tuanze pamoja. ... "
             if is_sw
-            else "Welcome to Blind Academy. ... Your notes are ready, ... let's go through them together. ... "
+            else "Welcome to Blind Academy. ... Let's walk through this together. ... "
         )
-        tasks.append(synth_segment(intro, voice, speed_to_rate(speed, +2), "+2Hz", "+0%"))
+        tasks.append(synth_segment(intro, voice, speed_to_rate(speed, +3), "+3Hz", "+0%"))
 
     for prof, block_text in grouped_blocks:
         rate = speed_to_rate(speed, prof["rate"])
@@ -328,7 +360,7 @@ async def tts_first(req: TTSRequest):
     try:
         clean = re.sub(r"\s+", " ", req.text).strip()
         parts = re.findall(r"[^.!?]+[.!?]+", clean) or [clean]
-        first = " ".join(parts[:2])
+        first = " ".join(parts[:2])[:280]
         audio = await speak(first, req.voice, with_intro=True, speed=req.speed)
         return Response(content=audio, media_type="audio/mpeg")
     except Exception as e:
@@ -388,11 +420,10 @@ async def ask(req: AskRequest):
     last_err = None
     for model in MODELS:
         try:
-            comp = await asyncio.to_thread(
-                client.chat.completions.create,
+            comp = await client.chat.completions.create(
                 model=model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                temperature=0.3,
+                temperature=0.35,
                 max_tokens=115,
             )
             ans = (comp.choices[0].message.content or "").strip()
@@ -503,22 +534,19 @@ async def describe(req: DescribeRequest):
             )
             max_tok = 350
 
-        def call_vision():
-            return client.chat.completions.create(
-                model=VISION_MODEL,
-                messages=[{
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"{header},{img_data}"}},
-                    ],
-                }],
-                temperature=0.2,
-                max_tokens=max_tok,
-            )
-
-        comp = await asyncio.to_thread(call_vision)
-        return {"description": comp.choices[0].message.content.strip()}
+        comp = await client.chat.completions.create(
+            model=VISION_MODEL,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"{header},{img_data}"}},
+                ],
+            }],
+            temperature=0.2,
+            max_tokens=max_tok,
+        )
+        return {"description": (comp.choices[0].message.content or "").strip()}
     except HTTPException:
         raise
     except Exception as e:
