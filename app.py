@@ -1,19 +1,22 @@
+import asyncio
+import base64
+import hashlib
 import io
 import os
 import re
-import hashlib
-import asyncio
-import base64
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from typing import List, Tuple
+
+import docx
+import edge_tts
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from pydantic import BaseModel
-import edge_tts
 from groq import Groq
+from pydantic import BaseModel
 from PyPDF2 import PdfReader
-import docx
 
-app = FastAPI()
+app = FastAPI(title="Blind Voice 254 / Blind Academy Backend", version="2.1.0")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -21,7 +24,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
 
 QA_CACHE: dict[str, str] = {}
 AUDIO_CACHE: dict[str, bytes] = {}
@@ -97,74 +101,113 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", " ".join(out_words)).strip()
 
 
-# ===== GEMINI-STYLE NATURAL TONE & PROSODY PROFILES =====
+# ===== NATURAL TONE & PROSODY PROFILES (EN + SW) =====
 EMOTIONS = {
     "hurt": {
-        "words": ["hurt", "pain", "sad", "death", "died", "loss", "cry", "lonely", "grief", "funeral", "sick", "hospital", "suffering", "heartbreak", "maumivu", "huzuni", "kifo", "kilio", "ugonjwa", "pole", "mateso", "upweke"],
-        "profile": {"rate": -12, "pitch": "-6Hz", "volume": "-6%"},
+        "words": [
+            "hurt", "pain", "sad", "death", "died", "loss", "cry", "lonely",
+            "grief", "funeral", "sick", "hospital", "suffering", "heartbreak",
+            "maumivu", "huzuni", "kifo", "kilio", "ugonjwa", "pole", "mateso", "upweke",
+        ],
+        "profile": {"rate": -14, "pitch": "-10Hz", "volume": "-6%"},
     },
     "love": {
-        "words": ["love", "loved", "romance", "wedding", "marriage", "family", "friend", "kindness", "upendo", "mapenzi", "familia", "rafiki", "mpendwa"],
-        "profile": {"rate": -4, "pitch": "+2Hz", "volume": "-4%"},
+        "words": [
+            "love", "loved", "romance", "wedding", "marriage", "family",
+            "friend", "kindness", "upendo", "mapenzi", "familia", "rafiki", "mpendwa",
+        ],
+        "profile": {"rate": -5, "pitch": "+4Hz", "volume": "-3%"},
     },
     "happy": {
-        "words": ["happy", "joy", "celebrate", "success", "win", "party", "birthday", "graduation", "furaha", "sherehe", "ushindi", "kuhitimu"],
-        "profile": {"rate": 8, "pitch": "+4Hz", "volume": "+0%"},
+        "words": [
+            "happy", "joy", "celebrate", "success", "win", "party",
+            "birthday", "graduation", "furaha", "sherehe", "ushindi", "kuhitimu",
+        ],
+        "profile": {"rate": +9, "pitch": "+8Hz", "volume": "+1%"},
     },
     "angry": {
-        "words": ["angry", "anger", "fight", "conflict", "war", "injustice", "corruption", "protest", "hasira", "vita", "dhuluma", "rushwa"],
-        "profile": {"rate": 4, "pitch": "-4Hz", "volume": "+3%"},
+        "words": [
+            "angry", "anger", "fight", "conflict", "war", "injustice",
+            "corruption", "protest", "hasira", "vita", "dhuluma", "rushwa",
+        ],
+        "profile": {"rate": +5, "pitch": "-8Hz", "volume": "+4%"},
     },
     "fear": {
-        "words": ["fear", "scared", "afraid", "anxiety", "worry", "stress", "panic", "danger", "hofia", "wasiwasi", "hatari", "oga"],
-        "profile": {"rate": -8, "pitch": "-3Hz", "volume": "-5%"},
+        "words": [
+            "fear", "scared", "afraid", "anxiety", "worry", "stress",
+            "panic", "danger", "hofia", "wasiwasi", "hatari", "oga",
+        ],
+        "profile": {"rate": -10, "pitch": "-6Hz", "volume": "-5%"},
     },
     "hope": {
-        "words": ["hope", "faith", "believe", "dream", "future", "courage", "brave", "matumaini", "imani", "ndoto", "ujasiri"],
-        "profile": {"rate": 3, "pitch": "+2Hz", "volume": "-1%"},
+        "words": [
+            "hope", "faith", "believe", "dream", "future", "courage",
+            "brave", "matumaini", "imani", "ndoto", "ujasiri",
+        ],
+        "profile": {"rate": +3, "pitch": "+5Hz", "volume": "+0%"},
     },
     "motivation": {
-        "words": ["motivation", "inspire", "discipline", "hard work", "never give up", "achieve", "goal", "bidii", "malengo", "motisha"],
-        "profile": {"rate": 6, "pitch": "+3Hz", "volume": "+2%"},
+        "words": [
+            "motivation", "inspire", "discipline", "hard work",
+            "never give up", "achieve", "goal", "bidii", "malengo", "motisha",
+        ],
+        "profile": {"rate": +7, "pitch": "+6Hz", "volume": "+3%"},
     },
     "professional": {
-        "words": ["professional", "business", "law", "contract", "policy", "procedure", "formal", "meeting", "company", "management", "finance", "kazi", "sheria", "biashara", "kampuni"],
-        "profile": {"rate": 4, "pitch": "+0Hz", "volume": "+0%"},
+        "words": [
+            "professional", "business", "law", "contract", "policy",
+            "procedure", "formal", "meeting", "company", "management",
+            "finance", "kazi", "sheria", "biashara", "kampuni",
+        ],
+        "profile": {"rate": +2, "pitch": "-2Hz", "volume": "+0%"},
     },
     "religious": {
-        "words": ["god", "jesus", "bible", "quran", "prayer", "church", "mosque", "spirit", "holy", "mungu", "yesu", "biblia", "sala", "kanisa", "msikiti", "roho", "maombi"],
-        "profile": {"rate": -6, "pitch": "-2Hz", "volume": "-4%"},
+        "words": [
+            "god", "jesus", "bible", "quran", "prayer", "church",
+            "mosque", "spirit", "holy", "mungu", "yesu", "biblia",
+            "sala", "kanisa", "msikiti", "roho", "maombi",
+        ],
+        "profile": {"rate": -8, "pitch": "-5Hz", "volume": "-4%"},
     },
     "science": {
-        "words": ["photosynthesis", "biology", "chemistry", "physics", "atom", "cell", "energy", "experiment", "sayansi", "biolojia", "kemia", "fizikia"],
-        "profile": {"rate": -2, "pitch": "-1Hz", "volume": "+0%"},
+        "words": [
+            "photosynthesis", "biology", "chemistry", "physics", "atom",
+            "cell", "energy", "experiment", "sayansi", "biolojia", "kemia", "fizikia",
+        ],
+        "profile": {"rate": -3, "pitch": "-2Hz", "volume": "+0%"},
     },
     "history": {
-        "words": ["history", "ancient", "colonial", "independence", "king", "empire", "historia", "uhuru", "ukoloni"],
-        "profile": {"rate": 0, "pitch": "-2Hz", "volume": "-1%"},
+        "words": [
+            "history", "ancient", "colonial", "independence", "king",
+            "empire", "historia", "uhuru", "ukoloni",
+        ],
+        "profile": {"rate": -2, "pitch": "-4Hz", "volume": "-1%"},
     },
     "important": {
-        "words": ["important", "exam", "must remember", "definition", "crucial", "key point", "note that", "muhimu", "mtihani", "kumbuka"],
-        "profile": {"rate": -5, "pitch": "-3Hz", "volume": "+2%"},
+        "words": [
+            "important", "exam", "must remember", "definition", "crucial",
+            "key point", "note that", "muhimu", "mtihani", "kumbuka",
+        ],
+        "profile": {"rate": -8, "pitch": "-6Hz", "volume": "+3%"},
     },
     "example": {
         "words": ["example", "for instance", "imagine", "mfano", "hadithi"],
-        "profile": {"rate": 5, "pitch": "+3Hz", "volume": "-1%"},
+        "profile": {"rate": +6, "pitch": "+5Hz", "volume": "+0%"},
     },
     "summary": {
         "words": ["summary", "conclusion", "in short", "muhtasari", "hitimisho"],
-        "profile": {"rate": -2, "pitch": "-2Hz", "volume": "-2%"},
+        "profile": {"rate": -4, "pitch": "-4Hz", "volume": "-2%"},
     },
 }
 
-DEFAULT_PROFILE = {"rate": 2, "pitch": "+0Hz", "volume": "+0%"}
-QUESTION_PROFILE = {"rate": 3, "pitch": "+3Hz", "volume": "+0%"}
+DEFAULT_PROFILE = {"rate": 0, "pitch": "+0Hz", "volume": "+0%"}
+QUESTION_PROFILE = {"rate": +2, "pitch": "+9Hz", "volume": "+1%"}
 
 
 def detect_mood(text: str) -> str:
     t = text.lower()
     for name, data in EMOTIONS.items():
-        if any(k in t for k in data["words"]):
+        if any(re.search(rf"\b{re.escape(k)}\b", t) for k in data["words"]):
             return name
     return "normal"
 
@@ -187,7 +230,6 @@ def speed_to_rate(speed: float, emotion_offset: int) -> str:
 
 
 def shape_natural_pauses(text: str) -> str:
-    # Subtle breathing pauses on clauses and colons without robotic stalling
     t = text.replace(":", ": ... ")
     t = t.replace(";", "; ... ")
     t = re.sub(r",\s+", ", .. ", t)
@@ -212,23 +254,13 @@ async def speak(text: str, voice: str, with_intro: bool = False, speed: float = 
     if not cleaned_full:
         return b""
 
-    audio = bytearray()
     is_sw = voice.startswith("sw-")
-
-    if with_intro:
-        intro = (
-            "Karibu Blind Academy. ... Noti zako ziko tayari, ... tuanze pamoja. ... "
-            if is_sw
-            else "Welcome to Blind Academy. ... Your notes are ready, ... let's go through them together. ... "
-        )
-        audio.extend(await synth_segment(intro, voice, speed_to_rate(speed, 2), "+1Hz", "+0%"))
-
     paragraphs = [p.strip() for p in cleaned_full.split("\n") if p.strip()] or [cleaned_full]
     current_mood = "normal"
 
-    # Group consecutive sentences that share the same prosody profile so Edge TTS
-    # runs in 1-2 fast calls instead of 10+ slow sequential network round-trips.
-    grouped_blocks: list[tuple[dict, str]] = []
+    # Keep consecutive sentences with matching tone grouped, but cap block size
+    # so tone shifts remain clear while avoiding excessive network requests.
+    grouped_blocks: List[Tuple[dict, str]] = []
 
     for para in paragraphs:
         para_mood = detect_mood(para)
@@ -242,16 +274,31 @@ async def speak(text: str, voice: str, with_intro: bool = False, speed: float = 
                 continue
             prof = get_sentence_profile(s, current_mood)
             paced = shape_natural_pauses(s) + " ... "
-            if grouped_blocks and grouped_blocks[-1][0] == prof:
+            if (
+                grouped_blocks
+                and grouped_blocks[-1][0] == prof
+                and len(grouped_blocks[-1][1]) + len(paced) <= 280
+            ):
                 grouped_blocks[-1] = (prof, grouped_blocks[-1][1] + paced)
             else:
                 grouped_blocks.append((prof, paced))
 
+    tasks = []
+    if with_intro:
+        intro = (
+            "Karibu Blind Academy. ... Noti zako ziko tayari, ... tuanze pamoja. ... "
+            if is_sw
+            else "Welcome to Blind Academy. ... Your notes are ready, ... let's go through them together. ... "
+        )
+        tasks.append(synth_segment(intro, voice, speed_to_rate(speed, +2), "+2Hz", "+0%"))
+
     for prof, block_text in grouped_blocks:
         rate = speed_to_rate(speed, prof["rate"])
-        audio.extend(await synth_segment(block_text, voice, rate, prof["pitch"], prof["volume"]))
+        tasks.append(synth_segment(block_text, voice, rate, prof["pitch"], prof["volume"]))
 
-    result = bytes(audio)
+    segments = await asyncio.gather(*tasks)
+    result = b"".join(seg for seg in segments if seg)
+
     if len(AUDIO_CACHE) >= MAX_AUDIO_CACHE:
         AUDIO_CACHE.pop(next(iter(AUDIO_CACHE)))
     AUDIO_CACHE[cache_key] = result
@@ -281,7 +328,7 @@ async def tts_first(req: TTSRequest):
     try:
         clean = re.sub(r"\s+", " ", req.text).strip()
         parts = re.findall(r"[^.!?]+[.!?]+", clean) or [clean]
-        first = " ".join(parts[:3])
+        first = " ".join(parts[:2])
         audio = await speak(first, req.voice, with_intro=True, speed=req.speed)
         return Response(content=audio, media_type="audio/mpeg")
     except Exception as e:
@@ -315,8 +362,11 @@ class AskRequest(BaseModel):
 
 @app.post("/ask")
 async def ask(req: AskRequest):
+    if not client:
+        raise HTTPException(500, "GROQ_API_KEY is not configured")
+
     is_sw = req.language == "sw" or req.voice.startswith("sw-")
-    ctx = req.context[:2500]
+    ctx = (req.context or "")[:1500]
     key = hashlib.sha256(f"{req.question}|{ctx}|{'sw' if is_sw else 'en'}".encode()).hexdigest()
     if key in QA_CACHE:
         return {"answer": QA_CACHE[key], "cached": True}
@@ -325,13 +375,13 @@ async def ask(req: AskRequest):
         system = (
             "Wewe ni mwalimu msaada kwa wanafunzi wasioona Kenya. "
             "Jibu kwa Kiswahili rahisi kinachotiririka katika sentensi za kawaida zilizotenganishwa kwa koma na nukta. "
-            "USITUMIE nambari au bullet points. Andika kama mazungumzo mafupi ya sentensi 2-4."
+            "USITUMIE nambari au bullet points. Andika kama mazungumzo mafupi ya sentensi 2-3."
         )
     else:
         system = (
             "You are a warm, helpful teacher for blind students in Kenya. "
             "Answer in simple, natural spoken English sentences separated by commas and full stops. "
-            "Do NOT use numbering or bullet points. Keep it to 2-4 clear conversational sentences."
+            "Do NOT use numbering or bullet points. Keep it to 2-3 clear conversational sentences."
         )
 
     prompt = f"Context:\n{ctx}\n\nQuestion: {req.question}\n\nAnswer briefly in flowing spoken sentences:"
@@ -343,9 +393,9 @@ async def ask(req: AskRequest):
                 model=model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                 temperature=0.3,
-                max_tokens=150,
+                max_tokens=115,
             )
-            ans = comp.choices[0].message.content.strip()
+            ans = (comp.choices[0].message.content or "").strip()
             if len(QA_CACHE) >= MAX_QA_CACHE:
                 QA_CACHE.pop(next(iter(QA_CACHE)))
             QA_CACHE[key] = ans
@@ -424,6 +474,8 @@ class DescribeRequest(BaseModel):
 
 @app.post("/describe")
 async def describe(req: DescribeRequest):
+    if not client:
+        raise HTTPException(500, "GROQ_API_KEY is not configured")
     try:
         img_data = req.image
         if "," in img_data:
