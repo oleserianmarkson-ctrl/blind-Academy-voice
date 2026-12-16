@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-edge-tts
+edge-tts>=7.4.2
 groq
 PyPDF2==3.0.1
 python-docx
